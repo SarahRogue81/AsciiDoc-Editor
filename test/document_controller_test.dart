@@ -111,6 +111,7 @@ void main() {
 
       final opened = await controller.openDocument();
       expect(opened, isTrue);
+      expect(controller.documents.length, 1);
       expect(controller.state.displayName, 'notes.adoc');
       expect(controller.state.saveStatus, SaveStatus.saved);
 
@@ -121,6 +122,55 @@ void main() {
 
       expect(controller.state.saveStatus, SaveStatus.saved);
       expect(service.writtenContents, ['= Notes\n\nUpdated paragraph.']);
+    });
+
+    test('opens multiple documents, deduplicates by URI, and preserves independent edits',
+        () async {
+      service.files['content://docs/first.adoc'] = '= First';
+      service.files['content://docs/second.adoc'] = '= Second';
+
+      await controller.openFromUri('content://docs/first.adoc');
+      expect(controller.documents.length, 1);
+      expect(controller.state.displayName, 'first.adoc');
+
+      await controller.openFromUri('content://docs/second.adoc');
+      expect(controller.documents.length, 2);
+      expect(controller.state.displayName, 'second.adoc');
+
+      // Re-opening first.adoc focuses it without duplicating.
+      await controller.openFromUri('content://docs/first.adoc');
+      expect(controller.documents.length, 2);
+      expect(controller.state.displayName, 'first.adoc');
+
+      // Edit first.adoc and immediately switch to second.adoc; first still auto-saves.
+      controller.textController.text = '= First Edited';
+      controller.selectNextDocument();
+      expect(controller.state.displayName, 'second.adoc');
+      expect(controller.textController.text, '= Second');
+
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(service.files['content://docs/first.adoc'], '= First Edited');
+    });
+
+    test('closing documents selects neighbor and closing last resets to Untitled.adoc',
+        () async {
+      controller.newDocument();
+      expect(controller.documents.length, 2);
+      expect(controller.documents.map((d) => d.displayName).toList(), [
+        'Untitled.adoc',
+        'Untitled 2.adoc',
+      ]);
+
+      final secondId = controller.activeDocumentId;
+      await controller.closeDocument(secondId);
+      expect(controller.documents.length, 1);
+      expect(controller.state.displayName, 'Untitled.adoc');
+
+      final firstId = controller.activeDocumentId;
+      await controller.closeDocument(firstId);
+      expect(controller.documents.length, 1);
+      expect(controller.state.displayName, 'Untitled.adoc');
+      expect(controller.state.id, isNot(firstId));
     });
 
     test('opens initial URI from Open With intent on initialize', () async {
@@ -134,26 +184,30 @@ void main() {
       expect(controller.state.saveStatus, SaveStatus.saved);
     });
 
-    test('flushAutoSave persists pending edits immediately', () async {
+    test('flushAutoSave persists pending edits across all open documents', () async {
       final longDelayController = DocumentController(
         platformService: service,
         autoSaveDelay: const Duration(seconds: 10),
       );
       addTearDown(longDelayController.dispose);
 
-      service.nextOpenResult = const SafDocumentResult(
-        uri: 'content://docs/manual.adoc',
-        displayName: 'manual.adoc',
-        content: '= Manual',
-        isReadOnly: false,
-      );
+      service.files['content://docs/one.adoc'] = '= One';
+      service.files['content://docs/two.adoc'] = '= Two';
 
-      await longDelayController.openDocument();
-      longDelayController.textController.text = '= Manual\n\nFlushed!';
+      await longDelayController.openFromUri('content://docs/one.adoc');
+      longDelayController.textController.text = '= One Flushed';
+
+      await longDelayController.openFromUri('content://docs/two.adoc');
+      longDelayController.textController.text = '= Two Flushed';
+
       await longDelayController.flushAutoSave();
 
-      expect(longDelayController.state.saveStatus, SaveStatus.saved);
-      expect(service.files['content://docs/manual.adoc'], '= Manual\n\nFlushed!');
+      expect(service.files['content://docs/one.adoc'], '= One Flushed');
+      expect(service.files['content://docs/two.adoc'], '= Two Flushed');
+      expect(
+        longDelayController.documents.every((d) => d.saveStatus == SaveStatus.saved),
+        isTrue,
+      );
     });
   });
 }

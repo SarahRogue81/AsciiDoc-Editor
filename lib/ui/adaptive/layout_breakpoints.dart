@@ -15,12 +15,14 @@ class AdaptiveLayoutInfo {
     required this.sizeClass,
     required this.isSplitLayout,
     required this.showPreviewButton,
+    required this.supportsDockedSidebar,
     this.verticalHingeBounds,
   });
 
   final DeviceSizeClass sizeClass;
   final bool isSplitLayout;
   final bool showPreviewButton;
+  final bool supportsDockedSidebar;
   final Rect? verticalHingeBounds;
 
   static const double mediumBreakpoint = 600;
@@ -62,11 +64,14 @@ class AdaptiveLayoutInfo {
     }
 
     final isSplitLayout = width >= expandedBreakpoint || verticalHinge != null;
+    final supportsDockedSidebar =
+        sizeClass == DeviceSizeClass.large && verticalHinge == null;
 
     return AdaptiveLayoutInfo(
       sizeClass: sizeClass,
       isSplitLayout: isSplitLayout,
       showPreviewButton: !isSplitLayout,
+      supportsDockedSidebar: supportsDockedSidebar,
       verticalHingeBounds: verticalHinge,
     );
   }

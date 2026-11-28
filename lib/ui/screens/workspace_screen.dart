@@ -7,6 +7,7 @@ import '../../controllers/document_controller.dart';
 import '../../models/document_state.dart';
 import '../../services/settings_service.dart';
 import '../adaptive/layout_breakpoints.dart';
+import '../widgets/documents_drawer.dart';
 import '../widgets/editor_pane.dart';
 import '../widgets/preview_pane.dart';
 
@@ -26,16 +27,31 @@ class WorkspaceScreen extends StatefulWidget {
 
 class _WorkspaceScreenState extends State<WorkspaceScreen>
     with WidgetsBindingObserver {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final GlobalKey<PreviewPaneState> _previewKey = GlobalKey<PreviewPaneState>();
-  final FocusNode _editorFocusNode = FocusNode();
 
   bool _showMobilePreview = false;
   double _splitRatio = 0.5;
+  bool? _dockedSidebarExpanded;
+  String? _lastActiveDocumentId;
+
+  static const double _dockedSidebarWidth = 260;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _lastActiveDocumentId = widget.documentController.activeDocumentId;
+    _scheduleEditorFocus(isSplitLayout: true);
+  }
+
+  void _scheduleEditorFocus({required bool isSplitLayout}) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (isSplitLayout || !_showMobilePreview) {
+        widget.documentController.focusNode.requestFocus();
+      }
+    });
   }
 
   @override
@@ -49,21 +65,43 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _editorFocusNode.dispose();
     super.dispose();
   }
 
-  Future<bool> _confirmDiscardIfNeeded() async {
-    if (!widget.documentController.needsSavePromptBeforeReplacing) {
+  bool _isDockedSidebarVisible(int documentCount) {
+    return _dockedSidebarExpanded ?? (documentCount > 1);
+  }
+
+  void _toggleDocumentsDrawer(AdaptiveLayoutInfo layout, int documentCount) {
+    if (layout.supportsDockedSidebar) {
+      setState(() {
+        _dockedSidebarExpanded = !_isDockedSidebarVisible(documentCount);
+      });
+    } else {
+      final scaffold = _scaffoldKey.currentState;
+      if (scaffold == null) return;
+      if (scaffold.isDrawerOpen) {
+        scaffold.closeDrawer();
+      } else {
+        scaffold.openDrawer();
+      }
+    }
+  }
+
+  Future<bool> _confirmCloseIfNeeded(String documentId) async {
+    if (!widget.documentController.needsSavePromptBeforeClosing(documentId)) {
       return true;
     }
+
+    final doc = widget.documentController.documentById(documentId);
+    final name = doc?.displayName ?? 'Untitled.adoc';
 
     final choice = await showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Unsaved changes'),
         content: Text(
-          '"${widget.documentController.state.displayName}" has not been saved yet. What would you like to do?',
+          '"$name" has not been saved yet. What would you like to do?',
         ),
         actions: [
           TextButton(
@@ -84,22 +122,31 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
 
     if (choice == 'discard') return true;
     if (choice == 'save') {
-      return widget.documentController.save();
+      return widget.documentController.saveDocument(documentId);
     }
     return false;
   }
 
-  Future<void> _handleNew() async {
-    if (!await _confirmDiscardIfNeeded()) return;
+  void _handleNew({bool closeModalDrawer = false}) {
     widget.documentController.newDocument();
     if (_showMobilePreview) {
       setState(() => _showMobilePreview = false);
     }
+    if (closeModalDrawer) {
+      _scaffoldKey.currentState?.closeDrawer();
+    }
   }
 
-  Future<void> _handleOpen() async {
-    if (!await _confirmDiscardIfNeeded()) return;
+  Future<void> _handleOpen({bool closeModalDrawer = false}) async {
+    if (closeModalDrawer) {
+      _scaffoldKey.currentState?.closeDrawer();
+    }
     await widget.documentController.openDocument();
+  }
+
+  Future<void> _handleCloseDocument(String documentId) async {
+    if (!await _confirmCloseIfNeeded(documentId)) return;
+    await widget.documentController.closeDocument(documentId);
   }
 
   Future<void> _handleSave() async {
@@ -183,35 +230,108 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
     final layout = AdaptiveLayoutInfo.fromMediaQuery(MediaQuery.of(context));
     final brightness = Theme.of(context).brightness;
 
-    return CallbackShortcuts(
-      bindings: <ShortcutActivator, VoidCallback>{
-        const SingleActivator(LogicalKeyboardKey.keyN, control: true): () =>
-            unawaited(_handleNew()),
-        const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
-            unawaited(_handleOpen()),
-        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
-            unawaited(_handleSave()),
-        const SingleActivator(LogicalKeyboardKey.keyP, control: true): () =>
-            unawaited(_handleExportPdf()),
-      },
-      child: ListenableBuilder(
-        listenable: widget.documentController,
-        builder: (context, _) {
-          final doc = widget.documentController.state;
-          final editor = EditorPane(
-            controller: widget.documentController.textController,
-            undoController: widget.documentController.undoController,
-            sizeClass: layout.sizeClass,
-            focusNode: _editorFocusNode,
-          );
-          final preview = PreviewPane(
-            key: _previewKey,
-            source: doc.content,
-            brightness: brightness,
-          );
+    return ListenableBuilder(
+      listenable: widget.documentController,
+      builder: (context, _) {
+        final documents = widget.documentController.documents;
+        final editorHandles = widget.documentController.editorHandles;
+        final activeIndex = widget.documentController.activeIndex;
+        final doc = widget.documentController.state;
+        if (_lastActiveDocumentId != doc.id) {
+          _lastActiveDocumentId = doc.id;
+          _scheduleEditorFocus(isSplitLayout: layout.isSplitLayout);
+        }
+        final showDockedSidebar =
+            layout.supportsDockedSidebar && _isDockedSidebarVisible(documents.length);
 
-          return Scaffold(
+        final editor = IndexedStack(
+          index: activeIndex,
+          children: [
+            for (final handle in editorHandles)
+              EditorPane(
+                key: ValueKey<String>('editor_pane_${handle.state.id}'),
+                documentId: handle.state.id,
+                controller: handle.textController,
+                undoController: handle.undoController,
+                scrollController: handle.scrollController,
+                sizeClass: layout.sizeClass,
+                focusNode: handle.focusNode,
+              ),
+          ],
+        );
+        final preview = PreviewPane(
+          key: _previewKey,
+          source: doc.content,
+          brightness: brightness,
+        );
+
+        final drawerContent = DocumentsDrawer(
+          key: const ValueKey<String>('documents_drawer'),
+          documents: documents,
+          activeDocumentId: doc.id,
+          onSelect: (id) {
+            widget.documentController.selectDocument(id);
+            if (!layout.supportsDockedSidebar) {
+              _scaffoldKey.currentState?.closeDrawer();
+            }
+          },
+          onClose: (id) => unawaited(_handleCloseDocument(id)),
+          onNew: () => _handleNew(closeModalDrawer: !layout.supportsDockedSidebar),
+          onOpen: () => unawaited(
+            _handleOpen(closeModalDrawer: !layout.supportsDockedSidebar),
+          ),
+        );
+
+        final mainContent = layout.isSplitLayout
+            ? _buildSplitBody(layout, editor, preview)
+            : IndexedStack(
+                index: _showMobilePreview ? 1 : 0,
+                children: [editor, preview],
+              );
+
+        return CallbackShortcuts(
+          bindings: <ShortcutActivator, VoidCallback>{
+            const SingleActivator(LogicalKeyboardKey.keyN, control: true):
+                _handleNew,
+            const SingleActivator(LogicalKeyboardKey.keyO, control: true): () =>
+                unawaited(_handleOpen()),
+            const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+                unawaited(_handleSave()),
+            const SingleActivator(LogicalKeyboardKey.keyP, control: true): () =>
+                unawaited(_handleExportPdf()),
+            const SingleActivator(LogicalKeyboardKey.keyB, control: true): () =>
+                _toggleDocumentsDrawer(layout, documents.length),
+            const SingleActivator(LogicalKeyboardKey.keyW, control: true): () =>
+                unawaited(_handleCloseDocument(doc.id)),
+            const SingleActivator(LogicalKeyboardKey.tab, control: true):
+                widget.documentController.selectNextDocument,
+            const SingleActivator(
+              LogicalKeyboardKey.tab,
+              control: true,
+              shift: true,
+            ): widget.documentController.selectPreviousDocument,
+          },
+          child: Scaffold(
+            key: _scaffoldKey,
+            drawer: layout.supportsDockedSidebar
+                ? null
+                : Drawer(child: drawerContent),
             appBar: AppBar(
+              leading: IconButton(
+                key: const ValueKey<String>('documents_drawer_button'),
+                tooltip: layout.supportsDockedSidebar
+                    ? 'Toggle documents sidebar (Ctrl+B)'
+                    : 'Open documents (${documents.length})',
+                icon: Badge(
+                  isLabelVisible:
+                      !showDockedSidebar && documents.length > 1,
+                  label: Text('${documents.length}'),
+                  child: Icon(
+                    showDockedSidebar ? Icons.menu_open : Icons.menu,
+                  ),
+                ),
+                onPressed: () => _toggleDocumentsDrawer(layout, documents.length),
+              ),
               title: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
@@ -266,6 +386,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         unawaited(_handleSave());
                       case 'save_as':
                         unawaited(_handleSaveAs());
+                      case 'close':
+                        unawaited(_handleCloseDocument(doc.id));
                       case 'export_pdf':
                         unawaited(_handleExportPdf());
                       case 'theme':
@@ -289,6 +411,15 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
                         contentPadding: EdgeInsets.zero,
                         leading: Icon(Icons.save_as_outlined),
                         title: Text('Save As…'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'close',
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(Icons.close),
+                        title: Text('Close document'),
                       ),
                     ),
                     PopupMenuDivider(),
@@ -317,16 +448,23 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
             ),
             body: SafeArea(
               top: false,
-              child: layout.isSplitLayout
-                  ? _buildSplitBody(layout, editor, preview)
-                  : IndexedStack(
-                      index: _showMobilePreview ? 1 : 0,
-                      children: [editor, preview],
-                    ),
+              child: showDockedSidebar
+                  ? Row(
+                      children: [
+                        SizedBox(
+                          key: const ValueKey<String>('docked_documents_sidebar'),
+                          width: _dockedSidebarWidth,
+                          child: drawerContent,
+                        ),
+                        const VerticalDivider(width: 1, thickness: 1),
+                        Expanded(child: mainContent),
+                      ],
+                    )
+                  : mainContent,
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -350,7 +488,8 @@ class _WorkspaceScreenState extends State<WorkspaceScreen>
       builder: (context, constraints) {
         final totalWidth = constraints.maxWidth;
         const dividerWidth = 8.0;
-        final availableWidth = (totalWidth - dividerWidth).clamp(0.0, double.infinity);
+        final availableWidth =
+            (totalWidth - dividerWidth).clamp(0.0, double.infinity);
         final leftWidth = availableWidth * _splitRatio;
 
         return Row(

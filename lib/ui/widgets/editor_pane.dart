@@ -5,14 +5,18 @@ import '../adaptive/layout_breakpoints.dart';
 class EditorPane extends StatelessWidget {
   const EditorPane({
     super.key,
+    required this.documentId,
     required this.controller,
     required this.undoController,
+    required this.scrollController,
     required this.sizeClass,
     this.focusNode,
   });
 
+  final String documentId;
   final TextEditingController controller;
   final UndoHistoryController undoController;
+  final ScrollController scrollController;
   final DeviceSizeClass sizeClass;
   final FocusNode? focusNode;
 
@@ -35,9 +39,10 @@ class EditorPane extends StatelessWidget {
     return Container(
       color: colorScheme.surface,
       child: TextField(
-        key: const ValueKey<String>('asciidoc_editor_field'),
+        key: ValueKey<String>('asciidoc_editor_field_$documentId'),
         controller: controller,
         undoController: undoController,
+        scrollController: scrollController,
         focusNode: focusNode,
         expands: true,
         maxLines: null,

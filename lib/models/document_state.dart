@@ -11,6 +11,7 @@ enum SaveStatus {
 @immutable
 class DocumentState {
   const DocumentState({
+    required this.id,
     this.uri,
     this.displayName = 'Untitled.adoc',
     this.content = '',
@@ -19,6 +20,7 @@ class DocumentState {
     this.errorMessage,
   });
 
+  final String id;
   final String? uri;
   final String displayName;
   final String content;
@@ -30,7 +32,11 @@ class DocumentState {
 
   bool get hasUnsavedChanges => saveStatus == SaveStatus.unsaved;
 
+  bool get isEmptyUntitled =>
+      !hasBackingFile && content.isEmpty && saveStatus == SaveStatus.idle;
+
   DocumentState copyWith({
+    String? id,
     String? uri,
     bool clearUri = false,
     String? displayName,
@@ -41,6 +47,7 @@ class DocumentState {
     bool clearError = false,
   }) {
     return DocumentState(
+      id: id ?? this.id,
       uri: clearUri ? null : (uri ?? this.uri),
       displayName: displayName ?? this.displayName,
       content: content ?? this.content,
